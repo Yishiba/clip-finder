@@ -64,9 +64,63 @@ function rank(v){
   return best;
  }).sort((a,b)=>b.score-a.score).slice(0,3);
 }
+// Count only completed selections on the public trial. No file or match data.
+const publicTrial=location.origin==='https://yishiba.github.io'&&location.pathname.startsWith('/clip-finder/');
+let sessionVisitor,tracking=null,enabled=true;
+function randomId(){
+ return Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
+}
+function visitor(){
+ if(!sessionVisitor)sessionVisitor=randomId();
+ try{
+  const saved=localStorage.getItem('clip.visitor');
+  if(saved&&/^[a-f0-9]{32}$/.test(saved))sessionVisitor=saved;
+  else localStorage.setItem('clip.visitor',sessionVisitor);
+ }catch{}
+ return sessionVisitor;
+}
+function record(mode,answer='pending'){
+ if(!tracking||!enabled)return;
+ if(!tracking.first)tracking.first=mode;
+ if(tracking.mode===mode&&tracking.answer===answer)return;
+ Object.assign(tracking,{mode,answer,seq:tracking.seq+1});
+ const payload=JSON.stringify(tracking);
+ const send=()=>fetch('https://clip-finder-events.pages.dev/visit',{
+  method:'POST',credentials:'omit',referrerPolicy:'no-referrer',keepalive:true,body:payload
+ }).then(r=>{if(!r.ok)throw Error()});
+ send().catch(()=>setTimeout(()=>{if(enabled)send().catch(()=>{})},2000));
+}
+if(publicTrial){
+ try{enabled=localStorage.getItem('clip.optout')!=='1'}catch{}
+ $('privacy').hidden=false;
+ $('stats').checked=enabled;
+ $('stats').onchange=e=>{
+  enabled=e.target.checked;
+  try{
+   localStorage.setItem('clip.optout',enabled?'0':'1');
+   if(!enabled)localStorage.removeItem('clip.visitor');
+  }catch{}
+  if(!enabled){tracking=null;sessionVisitor=null}
+ };
+}
+function feedback(mode){
+ record(mode);
+ const box=document.createElement('section');
+ box.className='feedback';
+ box.innerHTML='<strong>这次查对了吗？</strong><div><button data-vote="yes">查对了</button><button data-vote="no">没找到</button></div><small aria-live="polite"></small>';
+ $('again').before(box);
+ box.onclick=e=>{
+  const choice=e.target.dataset.vote;
+  if(!choice)return;
+  record(mode,choice);
+  for(const b of box.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.vote===choice));
+  box.querySelector('small').textContent=choice==='yes'?'谢谢反馈！':'可以重新选视频，或换一张截图。';
+ };
+}
 function candidates(){
+ record('list');
  view.innerHTML='<h1>你看到的是哪一条？</h1><p>点一下相同的画面，查看演员和相关作品。</p><div class="options">'+top3.map(({i,slot},j)=>'<button data-pick="'+j+'">'+still(i,slot,j+1)+title(i)+'</button>').join('')+'</div><button class="primary wide" id="none">都不是，换张截图</button><p class="hint">如果画面没截全，可以在上方调整画面范围重新匹配。</p>';
- $('none').onclick=choose;
+ $('none').onclick=()=>{record('list','no');choose()};
 }
 function result({i,slot},manual){
  let a=items[i],multi=!a.name||/[;/]/.test(a.name);
@@ -75,6 +129,7 @@ function result({i,slot},manual){
  view.innerHTML='<div class="panel"><div class="result">'+still(i,slot)+'<div><div class="chip">'+(manual?'已确认视频':'自动匹配')+'</div><h1>'+esc(display)+'</h1><div lang="ja">'+esc(names[a.name]||'日文署名待核实')+'</div></div></div>'+
  '<p class="source">'+(multi?'合集有多个署名，无法确定画面中的女主。':'合集署名 · 東京宅急变')+'</p><a class="primary" target="_blank" rel="noopener" href="'+link(i)+'">看 B 站原视频 ↗</a><p class="center hint">'+title(i)+'</p></div><button class="link wide" id="again">重新选视频 · 查看三个候选</button><h2>'+(multi?'同一合集':'相关作品')+' <small>'+related.length+' 条</small></h2><div id="more"></div>';
  $('again').onclick=candidates;
+ feedback(manual?'pick':'auto');
  if(!related.length)$('more').textContent='图库中暂时没有其他同合集视频。';
  function append(){
   $('next')?.remove();
@@ -94,7 +149,7 @@ function rerank(){
  }catch(e){$('status').textContent=e.message}
 }
 function reset(){
- ticket++;pixels=null;top3=null;view.innerHTML='';$('status').textContent='';
+ tracking=null;ticket++;pixels=null;top3=null;view.innerHTML='';$('status').textContent='';
  $('bar').hidden=$('change').hidden=true;$('edition').hidden=$('start').hidden=false;
  $('mine').removeAttribute('src');if(url)URL.revokeObjectURL(url);url=null;
  window.scrollTo(0,0);
@@ -112,6 +167,7 @@ async function search(input){
   const ctx=canvas.getContext('2d');ctx.drawImage(img,0,0,canvas.width,canvas.height);
   pixels=ctx.getImageData(0,0,canvas.width,canvas.height);
   $('start').hidden=$('edition').hidden=true;$('bar').hidden=$('change').hidden=false;
+  if(publicTrial&&enabled&&typeof input!=='string')tracking={q:randomId(),v:visitor(),seq:0};
   $('mine').src=img.src;$('mode').value='auto';rerank();
  }catch(e){if(ticket===current)$('status').textContent=e.message.startsWith('请选')?e.message:'无法读取图片或图库，请检查网络后重新选一张截图。'}
 }
